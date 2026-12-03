@@ -2,6 +2,7 @@
 """Integration checks against a disposable LOCAL Site, never a hosted household."""
 import base64,concurrent.futures,hashlib,hmac,json,sys,uuid,urllib.request,urllib.error
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 config=json.loads(Path(sys.argv[1]).read_text()); origin=config['origin']; token=config['token']
 assert urlparse(origin).hostname in ('localhost','127.0.0.1'), 'Local test instances only'
@@ -53,4 +54,42 @@ assert req(path,auth=False)[0]==200
 body={'request_id':str(uuid.uuid4()),'expected_revision':3,'id':a,'name':'Disconnected test','instructions':'Test','refresh_seconds':300,'active':False}
 assert api('save_screen',body)[0]==200
 assert req(base+'/api/display',auth=False)[0]==404
-print('PASS: auth/404, three independent IDs, idempotency, invalid PNG, stale writes, concurrent publication, firmware JSON, Content-Length, immutable image URL, disconnect')
+# Use UTC times relative to this run, so the same checks work day or night.
+sleep_id = ids[1]
+def read_screen(screen_id):
+    code, _, raw = req('/api/screens/' + screen_id)
+    assert code == 200
+    return json.loads(raw)
+
+def check_wake(base, expected_status):
+    for route, status in zip(('setup', 'display'), expected_status):
+        before = datetime.now(timezone.utc)
+        code, _, raw = req(base + '/api/' + route, auth=False)
+        after = datetime.now(timezone.utc)
+        response = json.loads(raw)
+        assert code == 200 and response['status'] == status, (code, response)
+        seconds = response['refresh_rate']
+        assert (wake - after).total_seconds() <= seconds <= (wake - before).total_seconds() + 1
+
+screen = read_screen(sleep_id)
+assert screen['sleep_schedule'] is None
+sleep_base = urlparse(screen['setup_url']).path
+now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+wake = now + timedelta(hours=2)
+schedule = {'start': (now - timedelta(hours=1)).strftime('%H:%M'), 'end': wake.strftime('%H:%M'), 'timezone': 'UTC'}
+settings = {k: screen[k] for k in ('id', 'name', 'instructions', 'refresh_seconds', 'active')}
+body = {**settings, 'expected_revision': 1, 'request_id': str(uuid.uuid4()), 'sleep_schedule': schedule}
+assert api('save_screen', {**body, 'sleep_schedule': {**schedule, 'timezone': 'Moon/Crater'}})[0] == 400
+code, saved = api('save_screen', body)
+assert code == 200 and api('save_screen', body) == (200, saved)
+assert read_screen(sleep_id)['sleep_schedule'] == schedule
+assert read_screen(ids[2])['sleep_schedule'] is None
+check_wake(sleep_base, (202, 202))
+# Older clients omit the field. Publication can proceed while the device sleeps.
+assert api('save_screen', {**settings, 'expected_revision': 2, 'request_id': str(uuid.uuid4())})[0] == 200
+assert api('publish_screen', {**pub, 'id': sleep_id, 'expected_revision': 3, 'request_id': str(uuid.uuid4())})[0] == 200
+check_wake(sleep_base, (200, 0))
+assert api('save_screen', {**settings, 'expected_revision': 4, 'request_id': str(uuid.uuid4()), 'sleep_schedule': None})[0] == 200
+assert read_screen(sleep_id)['sleep_schedule'] is None
+assert json.loads(req(sleep_base + '/api/display', auth=False)[2])['refresh_rate'] == settings['refresh_seconds']
+print('PASS: auth/404, three independent IDs, idempotency, invalid PNG, stale writes, concurrent publication, firmware JSON, Content-Length, immutable image URL, disconnect, per-screen sleep schedule, pending and published wake intervals')

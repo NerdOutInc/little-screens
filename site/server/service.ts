@@ -1,3 +1,5 @@
+import type { SleepSchedule } from '../lib/sleep-schedule';
+import { deviceRefreshSeconds, sleepScheduleSchema } from './sleep';
 import { env } from 'cloudflare:workers';
 import { z } from 'zod';
 import { GUIDE, DEFAULT_INSTRUCTIONS } from './guide';
@@ -23,7 +25,7 @@ const textField = (length: number) => z.string().trim().min(1).max(length);
 const objectValue = z.record(z.unknown());
 type Publication = { id: string; key: string; sha256: string; created_at: string; instructions_revision: number; metadata: Record<string, unknown> };
 type Scene = { date: string; character: string; identity: string; condition: string; phase: string; prompt: string; key: string; reference_key: string; replacement?: { reason: string; at: string } };
-export type Screen = { id: string; name: string; instructions: string; refresh_seconds: number; revision: number; active: boolean; created_at: string; updated_at: string; publication?: Publication; publications?: Publication[]; scene?: Scene; profile: Record<string, unknown> };
+export type Screen = { id: string; name: string; instructions: string; refresh_seconds: number; sleep_schedule?: SleepSchedule | null; revision: number; active: boolean; created_at: string; updated_at: string; publication?: Publication; publications?: Publication[]; scene?: Scene; profile: Record<string, unknown> };
 type State = { screens: Record<string, Screen>; receipts: Record<string, Receipt>; cleanup?: { lease?: string; until?: number; cursor?: string } };
 async function load() {
   await db().prepare("INSERT OR IGNORE INTO registry(id, version, data) VALUES('main', 0, ?)").bind(JSON.stringify({ screens: {}, receipts: {} })).run();
@@ -104,7 +106,7 @@ async function deviceKey(id: string) {
 async function present(screen: Screen) {
   const base = origin() + '/d/' + screen.id + '/' + await deviceKey(screen.id);
   const status = await db().prepare('SELECT seen, image_sent, publication_id FROM checkins WHERE id = ?').bind(screen.id).first();
-  return { ...screen, setup_url: base, image_url: screen.publication ? base + '/image/' + screen.publication.id + '.png' : null, status };
+  return { ...screen, sleep_schedule: screen.sleep_schedule ?? null, setup_url: base, image_url: screen.publication ? base + '/image/' + screen.publication.id + '.png' : null, status };
 }
 function crc32(data: Uint8Array) { let crc = -1; for (const b of data) { crc ^= b; for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0); } return (crc ^ -1) >>> 0; }
 async function png(input: string) {
@@ -144,11 +146,21 @@ async function write(action: string, raw: unknown) {
     return change(a.request_id, { action, ...a }, () => ({ committed: true, ...result }));
   }
   if (action === 'save_screen') {
-    const a = z.object({ ...writeBase, id: idSchema.optional(), name: textField(80), instructions: textField(12000), refresh_seconds: z.number().int().min(60).max(86400), active: z.boolean(), profile: objectValue.optional() }).strict().parse(raw);
+    const a = z.object({ ...writeBase, id: idSchema.optional(), name: textField(80), instructions: textField(12000), refresh_seconds: z.number().int().min(60).max(86400), active: z.boolean(), profile: objectValue.optional(), sleep_schedule: sleepScheduleSchema.nullable().optional() }).strict().parse(raw);
     const id = a.id ?? crypto.randomUUID().replaceAll('-', '').slice(0, 12);
     return change(a.request_id, { action, ...a }, s => {
-      if (a.id) { const screen = expect(s, id, a.expected_revision); Object.assign(screen, { name: a.name, instructions: a.instructions, refresh_seconds: a.refresh_seconds, active: a.active, profile: a.profile ?? screen.profile, revision: screen.revision + 1, updated_at: now() }); }
-      else { if (a.expected_revision !== 0) throw new Problem(409, 'New screens require revision 0'); s.screens[id] = { id, name: a.name, instructions: a.instructions, refresh_seconds: a.refresh_seconds, active: a.active, profile: a.profile ?? {}, revision: 1, created_at: now(), updated_at: now() }; }
+      const { name, instructions, refresh_seconds, active, profile, sleep_schedule } = a;
+      const settings = { name, instructions, refresh_seconds, active, updated_at: now() };
+      if (a.id) {
+        const screen = expect(s, id, a.expected_revision);
+        Object.assign(screen, settings);
+        if (profile !== undefined) screen.profile = profile;
+        if (sleep_schedule !== undefined) screen.sleep_schedule = sleep_schedule;
+        screen.revision++;
+      } else {
+        if (a.expected_revision !== 0) throw new Problem(409, 'New screens require revision 0');
+        s.screens[id] = { id, ...settings, profile: profile ?? {}, sleep_schedule: sleep_schedule ?? null, revision: 1, created_at: settings.updated_at };
+      }
       return { committed: true, id, revision: s.screens[id].revision };
     });
   }
@@ -227,8 +239,9 @@ export async function handleDevice(request: Request, path: string[]) {
     const base = origin() + '/d/' + id + '/' + key;
     if (request.method === 'GET' && (part === 'api/setup' || part === 'api/display')) {
       await db().prepare('INSERT INTO checkins(id, seen) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen').bind(id, now()).run();
-      if (!screen.publication) return json({ status: 202, message: 'Waiting for the first screen', refresh_rate: screen.refresh_seconds });
-      const common = { image_url: base + '/image/' + screen.publication.id + '.png', filename: screen.publication.id + '.png', refresh_rate: screen.refresh_seconds, update_firmware: false, reset_firmware: false, special_function: 'sleep' };
+      const refresh_rate = deviceRefreshSeconds(screen.refresh_seconds, screen.sleep_schedule);
+      if (!screen.publication) return json({ status: 202, message: 'Waiting for the first screen', refresh_rate });
+      const common = { image_url: base + '/image/' + screen.publication.id + '.png', filename: screen.publication.id + '.png', refresh_rate, update_firmware: false, reset_firmware: false, special_function: 'sleep' };
       return json(part === 'api/setup' ? { status: 200, api_key: key, friendly_id: id.slice(0, 8).toUpperCase(), ...common } : { status: 0, ...common });
     }
     if (request.method === 'POST' && part === 'api/log') return json({ status: 200 });

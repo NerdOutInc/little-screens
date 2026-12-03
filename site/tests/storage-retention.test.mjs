@@ -1,16 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import ts from 'typescript';
-const require = createRequire(import.meta.url);
+import { loadServer as load } from './load-server.mjs';
 const day = 86400000, hour = 3600000;
-function load(file, mocks = {}) {
-  const module = { exports: {} };
-  const js = ts.transpileModule(readFileSync(new URL('../server/' + file + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  new Function('require', 'module', 'exports', js)(name => mocks[name] ?? require(name), module, module.exports);
-  return module.exports;
-}
 const retention = load('retention');
 const key = (n, kind = 'screens', id = '0123456789ab') => `${kind}/${id}/${String(n).padStart(64, '0')}.png`;
 function fixture() {
