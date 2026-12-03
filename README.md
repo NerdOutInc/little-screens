@@ -46,6 +46,8 @@ Each logical screen has its own name, instructions, revision, scene, publication
 
 Codex generation and device polling are separate. The intended default is **hourly generation** and **five-minute device polling**. If the computer, browser, or a source is unavailable, the Site keeps serving the last successful image. Source timestamps remain visible on the display.
 
+Under **Manage screen → Sleep schedule**, turn on **Set daily sleep hours**, choose a bedtime, wake time, and time zone, then save. The window repeats every day and can cross midnight. Your TRMNL picks it up at its next check, keeps its last image while it sleeps, and checks for the latest image at wake time. Codex can keep publishing during those hours. Sleep scheduling starts off for every screen.
+
 The Site never receives your Google password or signs in to weather services. Codex uses the sources you authorize on the updater computer. Browser approval prompts can still interrupt a local scheduled task; test the workflow and its permissions before relying on it.
 
 ## Repository map

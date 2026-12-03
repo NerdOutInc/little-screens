@@ -17,7 +17,9 @@ Authenticate management/API requests with `Authorization: Bearer SITE_TOKEN`, or
 
 All writes need a UUID `request_id` and integer `expected_revision`. New screens omit `id` and use revision 0. Existing writes must match the current revision. Every successful screen, scene or publication mutation increments it. Retry identical input with the same UUID; reusing an ID for different input is a 409. The registry and receipts commit together with a database compare-and-swap.
 
-`save_screen`: name, instructions, refresh_seconds (60–86400), active boolean, optional profile JSON. Unknown/extra top-level fields are rejected. Setting active=false revokes firmware reads but preserves the record.
+`save_screen`: name, instructions, refresh_seconds (60–86400), active boolean, optional profile JSON, and optional `sleep_schedule`. Unknown/extra top-level fields are rejected. Setting active=false revokes firmware reads but preserves the record.
+
+For a daily sleep window, send `"sleep_schedule": {"start":"22:00","end":"07:00","timezone":"America/Chicago"}`. Both times use 24-hour `HH:MM` and must differ. Use an IANA time zone. The start is inclusive and the end is exclusive. An earlier end falls on the following day. Omit the field to preserve an existing schedule or send `null` to turn it off. Screen reads return `null` for screens without a schedule, including older records.
 
 `save_scene`: id, date (YYYY-MM-DD), character, identity, condition, phase (morning/afternoon/evening/night), prompt, png_base64. First image for a local date remains the reference; changing character/identity on the same day is rejected by default. For an explicit owner request only, send `replace_daily_character: true` and a nonempty `replacement_reason` (up to 500 characters). Both fields are required together. This pins the replacement image as the new reference, records `scene.replacement.reason` and `.at`, and retains revision/idempotency protection. Scheduled refreshes must not use this override. Renderers additionally verify local date, phase and condition before drawing live data.
 
@@ -33,6 +35,8 @@ The current and last 19 publication URLs remain accessible to an active screen, 
 - `GET {setup_url}/api/display`: HTTP 200, JSON status 0, immutable filename, absolute image_url, refresh_rate in seconds.
 - `POST {setup_url}/api/log`: bounded response; raw hardware logs are not persisted.
 - `GET {setup_url}/image/{publication_id}.png`: direct PNG with Content-Length.
+
+Setup and display responses (including pending responses) return the calculated `refresh_rate`. If a daily sleep window is in progress or starts by the next regular poll, the Site requests a wake at the end of that window. Timings follow the selected time zone. A repeated clock time uses its first occurrence, and a skipped time uses the first instant after the clock change. Manual checks can still retrieve the current image. A sleeping device receives schedule edits on its next check. Desktop publication continues independently.
 
 Publish the first image before pairing. A screen with no image returns pending status. Missing/invalid keys and disconnected screens return 404. Rotating SITE_TOKEN rotates setup keys as well as the management token.
 
